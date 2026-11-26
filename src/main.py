@@ -277,8 +277,8 @@ def run_checker(config: Config, args: argparse.Namespace) -> int:
                 notifier.notify_fatal_error(category.value, explanation)
                 return 1
             elif category in (ErrorCategory.RATE_LIMIT, ErrorCategory.TRANSIENT):
-                logger.warning("Transient service/rate-limit error. Will retry with backoff.")
-                time.sleep(10)
+                logger.warning("Transient service/rate-limit error. Applying 25s backoff.")
+                time.sleep(25)
             else:
                 logger.warning("Unhandled error category: %s. Continuing retry loop.", category.value)
 

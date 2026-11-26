@@ -50,7 +50,7 @@ class Config:
     retry_interval_seconds: int = 60
     max_retries: Optional[int] = None
     max_duration_seconds: Optional[int] = None
-    check_capacity_report_first: bool = True
+    check_capacity_report_first: bool = False
 
     # Notifications (Optional)
     telegram_bot_token: Optional[str] = None
@@ -180,7 +180,7 @@ def load_config(env_file: Optional[str] = None) -> Config:
     max_duration_env = os.getenv("MAX_DURATION_SECONDS", "").strip()
     max_duration_seconds = int(max_duration_env) if max_duration_env.isdigit() else None
 
-    check_capacity_report_first = os.getenv("CHECK_CAPACITY_REPORT_FIRST", "true").lower() in ("true", "1", "yes")
+    check_capacity_report_first = os.getenv("CHECK_CAPACITY_REPORT_FIRST", "false").lower() in ("true", "1", "yes")
 
     telegram_bot_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip() or None
     telegram_chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip() or None

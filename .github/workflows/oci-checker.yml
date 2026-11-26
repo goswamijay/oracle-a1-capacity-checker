@@ -79,6 +79,7 @@ jobs:
           MEMORY_IN_GBS: "12"
           ASSIGN_PUBLIC_IP: "true"
           RETRY_INTERVAL_SECONDS: "60"
+          CHECK_CAPACITY_REPORT_FIRST: "false"
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           PYTHONPATH: "."
