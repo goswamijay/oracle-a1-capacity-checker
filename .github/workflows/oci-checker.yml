@@ -75,8 +75,8 @@ jobs:
           OCI_BOOT_VOLUME: ${{ secrets.OCI_BOOT_VOLUME }}
           INSTANCE_NAME: "kron_new"
           INSTANCE_SHAPE: "VM.Standard.A1.Flex"
-          OCPUS: "2"
-          MEMORY_IN_GBS: "12"
+          OCPUS: "1"
+          MEMORY_IN_GBS: "6"
           ASSIGN_PUBLIC_IP: "true"
           RETRY_INTERVAL_SECONDS: "60"
           CHECK_CAPACITY_REPORT_FIRST: "false"

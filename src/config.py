@@ -42,8 +42,8 @@ class Config:
     # Instance Specifications
     instance_name: str = "kron_new"
     shape: str = "VM.Standard.A1.Flex"
-    ocpus: float = 2.0
-    memory_in_gbs: float = 12.0
+    ocpus: float = 1.0
+    memory_in_gbs: float = 6.0
     assign_public_ip: bool = True
 
     # Execution controls
@@ -158,14 +158,14 @@ def load_config(env_file: Optional[str] = None) -> Config:
     shape = os.getenv("INSTANCE_SHAPE", "VM.Standard.A1.Flex").strip()
 
     try:
-        ocpus = float(os.getenv("OCPUS", "2"))
+        ocpus = float(os.getenv("OCPUS", "1"))
     except ValueError:
-        ocpus = 2.0
+        ocpus = 1.0
 
     try:
-        memory_in_gbs = float(os.getenv("MEMORY_IN_GBS", "12"))
+        memory_in_gbs = float(os.getenv("MEMORY_IN_GBS", "6"))
     except ValueError:
-        memory_in_gbs = 12.0
+        memory_in_gbs = 6.0
 
     assign_public_ip = os.getenv("ASSIGN_PUBLIC_IP", "true").lower() in ("true", "1", "yes")
 
