@@ -87,9 +87,9 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           PYTHONPATH: "."
         run: |
-          # Run continuous round-robin loop every 45s for ~4.5 minutes per job (just like local terminal)
+          # Run continuous round-robin loop every 60s for ~4.5 minutes per job (just like local terminal)
           set +e
-          python src/main.py --duration 270 --interval 45
+          python src/main.py --duration 270 --interval 60
           RUN_EXIT_CODE=$?
           set -e
           echo "RUN_EXIT_CODE=$RUN_EXIT_CODE" >> "$GITHUB_OUTPUT"
@@ -101,7 +101,7 @@ jobs:
             echo "::error::Fatal configuration or authentication error encountered."
             exit 1
           elif [ "$RUN_EXIT_CODE" -eq 2 ]; then
-            echo "::notice::Checked ADs every 45s. Handing off to next continuous run."
+            echo "::notice::Checked ADs every 60s. Handing off to next continuous run."
             exit 0
           fi
 
