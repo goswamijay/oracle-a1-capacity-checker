@@ -11,6 +11,8 @@ ENV/
 
 # Configuration and secrets (CRITICAL: Never commit credentials)
 .env
+.env.*
+!.env.example
 *.pem
 *.key
 *.pub

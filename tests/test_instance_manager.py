@@ -12,7 +12,10 @@ from src.instance_manager import (
     SafetyCheckError,
     check_existing_instance,
     launch_instance_from_boot_volume,
+    launch_instance_from_image,
     resolve_availability_domain,
+    resolve_availability_domains,
+    resolve_latest_image,
     verify_boot_volume_safety,
     verify_subnet_safety,
 )
@@ -216,6 +219,95 @@ class TestInstanceManager(unittest.TestCase):
         # Verify VNIC
         self.assertTrue(call_arg.create_vnic_details.assign_public_ip)
         self.assertEqual(call_arg.create_vnic_details.subnet_id, self.config.subnet_id)
+
+    def test_resolve_availability_domains_all_and_csv(self):
+        """Resolves 'ALL' and comma-separated AD lists in order."""
+        mock_identity = MagicMock()
+        ads = []
+        for idx in (1, 2, 3):
+            ad = MagicMock()
+            ad.name = f"xrPP:EU-FRANKFURT-1-AD-{idx}"
+            ads.append(ad)
+        mock_identity.list_availability_domains.return_value.data = ads
+
+        all_ads = resolve_availability_domains(mock_identity, "comp_123", "ALL")
+        self.assertEqual(all_ads, [
+            "xrPP:EU-FRANKFURT-1-AD-1",
+            "xrPP:EU-FRANKFURT-1-AD-2",
+            "xrPP:EU-FRANKFURT-1-AD-3",
+        ])
+
+        csv_ads = resolve_availability_domains(mock_identity, "comp_123", "AD-3, AD-1")
+        self.assertEqual(csv_ads, [
+            "xrPP:EU-FRANKFURT-1-AD-3",
+            "xrPP:EU-FRANKFURT-1-AD-1",
+        ])
+
+    def test_resolve_latest_image_prefers_minimal_matching_version(self):
+        """Prefers Minimal Ubuntu image matching os_version."""
+        mock_compute = MagicMock()
+        img_std = MagicMock()
+        img_std.id = "ocid1.image.oc1..std24"
+        img_std.operating_system = "Canonical Ubuntu"
+        img_std.operating_system_version = "24.04"
+        img_std.display_name = "Canonical-Ubuntu-24.04-aarch64-2026.11.05-0"
+
+        img_min = MagicMock()
+        img_min.id = "ocid1.image.oc1..min24"
+        img_min.operating_system = "Canonical Ubuntu"
+        img_min.operating_system_version = "24.04 Minimal aarch64"
+        img_min.display_name = "Canonical-Ubuntu-24.04-Minimal-aarch64-2026.11.05-0"
+
+        mock_compute.list_images.return_value.data = [img_std, img_min]
+
+        chosen_id = resolve_latest_image(
+            mock_compute, "comp_123", "VM.Standard.A1.Flex", "Canonical Ubuntu", "24.04"
+        )
+        self.assertEqual(chosen_id, "ocid1.image.oc1..min24")
+
+    def test_launch_instance_from_image(self):
+        """Verifies image launch sets InstanceSourceViaImageDetails and ssh_authorized_keys."""
+        mock_compute = MagicMock()
+        created_inst = MagicMock()
+        created_inst.id = "ocid1.instance.oc1.eu-frankfurt-1..new_vm"
+        created_inst.display_name = "kron"
+        created_inst.lifecycle_state = "PROVISIONING"
+        created_inst.shape = "VM.Standard.A1.Flex"
+        created_inst.availability_domain = "xrPP:EU-FRANKFURT-1-AD-3"
+        created_inst.compartment_id = self.config.compartment_id
+        mock_compute.launch_instance.return_value.data = created_inst
+
+        img_cfg = Config(
+            tenancy=self.config.tenancy,
+            user=self.config.user,
+            fingerprint=self.config.fingerprint,
+            region="eu-frankfurt-1",
+            key_content="dummy_key",
+            compartment_id=self.config.compartment_id,
+            availability_domain="ALL",
+            subnet_id=self.config.subnet_id,
+            ssh_public_key="ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ test@pc",
+            boot_volume_size_in_gbs=50,
+            instance_name="kron",
+            ocpus=1.0,
+            memory_in_gbs=6.0,
+        )
+
+        result = launch_instance_from_image(
+            mock_compute, img_cfg, "xrPP:EU-FRANKFURT-1-AD-3", "ocid1.image.oc1..min24"
+        )
+        self.assertEqual(result.id, "ocid1.instance.oc1.eu-frankfurt-1..new_vm")
+        call_arg = mock_compute.launch_instance.call_args[0][0]
+        self.assertIsInstance(
+            call_arg.source_details,
+            oci.core.models.InstanceSourceViaImageDetails,
+        )
+        self.assertEqual(call_arg.source_details.image_id, "ocid1.image.oc1..min24")
+        self.assertEqual(call_arg.source_details.boot_volume_size_in_gbs, 50)
+        self.assertEqual(
+            call_arg.metadata["ssh_authorized_keys"],
+            "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ test@pc",
+        )
 
 
 if __name__ == "__main__":

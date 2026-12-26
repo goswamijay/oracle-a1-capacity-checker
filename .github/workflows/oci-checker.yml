@@ -3,8 +3,8 @@ name: Oracle Cloud A1 Flex Capacity Checker & VM Creator
 on:
   workflow_dispatch: # Allows manual trigger from GitHub UI anytime
   schedule:
-    # Run every 5 minutes (standard minimum GitHub Actions schedule interval)
-    - cron: '*/5 * * * *'
+    # Run every 10 minutes (~144 billed mins/day, fits comfortably within 2,000 free private-repo mins/month)
+    - cron: '*/10 * * * *'
 
 # Ensure only one instance of the checker runs at any given time
 concurrency:
@@ -47,7 +47,7 @@ jobs:
           chmod 700 ~/.oci
 
           # Safely write OCI private key with strict POSIX permissions
-          echo "$OCI_PRIVATE_KEY_SECRET" > ~/.oci/oci_api_key.pem
+          printf '%s\n' "$OCI_PRIVATE_KEY_SECRET" > ~/.oci/oci_api_key.pem
           chmod 600 ~/.oci/oci_api_key.pem
 
           # Generate ~/.oci/config for SDK compatibility
@@ -70,13 +70,16 @@ jobs:
           OCI_REGION: ${{ secrets.OCI_REGION || 'ap-mumbai-1' }}
           OCI_KEY_FILE: ~/.oci/oci_api_key.pem
           OCI_COMPARTMENT: ${{ secrets.OCI_COMPARTMENT || secrets.OCI_TENANCY }}
-          OCI_AD: ${{ secrets.OCI_AD || 'KDQc:AP-MUMBAI-1-AD-1' }}
+          OCI_AD: ${{ secrets.OCI_AD || 'ALL' }}
           OCI_SUBNET: ${{ secrets.OCI_SUBNET }}
           OCI_BOOT_VOLUME: ${{ secrets.OCI_BOOT_VOLUME }}
-          INSTANCE_NAME: "kron_new"
+          OCI_IMAGE_ID: ${{ secrets.OCI_IMAGE_ID }}
+          OCI_SSH_PUBLIC_KEY: ${{ secrets.OCI_SSH_PUBLIC_KEY }}
+          BOOT_VOLUME_SIZE_GB: ${{ secrets.BOOT_VOLUME_SIZE_GB || '50' }}
+          INSTANCE_NAME: ${{ secrets.INSTANCE_NAME || 'kron' }}
           INSTANCE_SHAPE: "VM.Standard.A1.Flex"
-          OCPUS: "1"
-          MEMORY_IN_GBS: "6"
+          OCPUS: ${{ secrets.OCPUS || '2' }}
+          MEMORY_IN_GBS: ${{ secrets.MEMORY_IN_GBS || '12' }}
           ASSIGN_PUBLIC_IP: "true"
           RETRY_INTERVAL_SECONDS: "60"
           CHECK_CAPACITY_REPORT_FIRST: "false"
@@ -84,21 +87,21 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           PYTHONPATH: "."
         run: |
-          # Run checking loop every 60 seconds for up to 240 seconds per scheduled window
+          # Check all configured ADs once per scheduled run (~15s = ~1 billed minute)
           set +e
-          python src/main.py --duration 240 --interval 60
+          python src/main.py --once
           RUN_EXIT_CODE=$?
           set -e
           echo "RUN_EXIT_CODE=$RUN_EXIT_CODE" >> "$GITHUB_OUTPUT"
 
           # Exit code 0: Instance created or already exists
-          # Exit code 2: Max duration elapsed without capacity (expected retryable outcome)
+          # Exit code 2: No capacity in this cycle (expected retryable outcome)
           # Exit code 1: Fatal config/auth error
           if [ "$RUN_EXIT_CODE" -eq 1 ]; then
             echo "::error::Fatal configuration or authentication error encountered."
             exit 1
           elif [ "$RUN_EXIT_CODE" -eq 2 ]; then
-            echo "::notice::Checked Mumbai AD-1 every 60 seconds. Next scheduled run will continue automatically."
+            echo "::notice::Checked all target AD(s). Next scheduled cron run will check again automatically."
             exit 0
           fi
 
@@ -126,7 +129,5 @@ jobs:
             gh workflow disable "oci-checker.yml" || gh workflow disable "Oracle Cloud A1 Flex Capacity Checker & VM Creator" || true
             echo "Workflow has been disabled so it stops checking."
           else
-            echo "No instance created in this cycle."
-            echo "Triggering next run immediately for 24x7 continuous checking..."
-            gh workflow run "oci-checker.yml" --ref main || echo "Notice: Scheduled cron will continue next."
+            echo "No instance created in this cycle. Next scheduled cron run will retry automatically."
           fi

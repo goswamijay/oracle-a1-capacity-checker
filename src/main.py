@@ -26,7 +26,9 @@ from src.instance_manager import (
     SafetyCheckError,
     check_existing_instance,
     launch_instance_from_boot_volume,
-    resolve_availability_domain,
+    launch_instance_from_image,
+    resolve_availability_domains,
+    resolve_latest_image,
     save_state,
     verify_boot_volume_safety,
     verify_subnet_safety,
@@ -118,14 +120,14 @@ def run_checker(config: Config, args: argparse.Namespace) -> int:
         notifier.notify_fatal_error(cat.value, msg)
         return 1
 
-    # 3. Resolve Availability Domain name
+    # 3. Resolve Availability Domain(s)
     try:
-        resolved_ad = resolve_availability_domain(
+        resolved_ads = resolve_availability_domains(
             clients.identity_client,
             config.compartment_id,
             config.availability_domain,
         )
-        logger.info("Resolved Availability Domain: %s", resolved_ad)
+        logger.info("Resolved Availability Domain(s): %s", resolved_ads)
     except SafetyCheckError as exc:
         logger.error("Availability Domain resolution failed: %s", exc)
         notifier.notify_fatal_error(ErrorCategory.CONFIGURATION.value, str(exc))
@@ -168,20 +170,46 @@ def run_checker(config: Config, args: argparse.Namespace) -> int:
         notifier.notify_fatal_error(cat.value, msg)
         return 1
 
-    # 5. Boot Volume & Subnet Safety Validations
+    # 5. Source & Subnet Safety Validations
+    resolved_image_id: Optional[str] = None
     try:
-        verify_boot_volume_safety(
-            clients.blockstorage_client,
-            clients.compute_client,
-            config.compartment_id,
-            config.boot_volume_id,
-            resolved_ad,
-        )
-        verify_subnet_safety(
-            clients.virtual_network_client,
-            config.subnet_id,
-            resolved_ad,
-        )
+        if config.launch_mode == "boot_volume":
+            if len(resolved_ads) > 1:
+                raise SafetyCheckError(
+                    "Multiple Availability Domains specified with OCI_BOOT_VOLUME. "
+                    "An existing boot volume is locked to a single AD; specify one AD or omit OCI_BOOT_VOLUME to launch from an OS image."
+                )
+            verify_boot_volume_safety(
+                clients.blockstorage_client,
+                clients.compute_client,
+                config.compartment_id,
+                config.boot_volume_id,
+                resolved_ads[0],
+            )
+            verify_subnet_safety(
+                clients.virtual_network_client,
+                config.subnet_id,
+                resolved_ads[0],
+            )
+        else:
+            for target_ad in resolved_ads:
+                verify_subnet_safety(
+                    clients.virtual_network_client,
+                    config.subnet_id,
+                    target_ad,
+                )
+            resolved_image_id = config.image_id or resolve_latest_image(
+                clients.compute_client,
+                config.compartment_id,
+                config.shape,
+                operating_system=config.os_name,
+                os_version=config.os_version,
+            )
+            if not config.ssh_public_key:
+                logger.warning(
+                    "No OCI_SSH_PUBLIC_KEY / OCI_SSH_PUBLIC_KEY_FILE configured. "
+                    "Instance will launch without injected SSH authorized keys."
+                )
     except SafetyCheckError as exc:
         logger.critical("INFRASTRUCTURE SAFETY CHECK FAILED: %s", exc)
         notifier.notify_fatal_error(ErrorCategory.CONFIGURATION.value, str(exc))
@@ -200,7 +228,9 @@ def run_checker(config: Config, args: argparse.Namespace) -> int:
     max_duration = args.duration or config.max_duration_seconds
 
     logger.info(
-        "Starting monitoring loop: Interval=%ds | Max Retries=%s | Max Duration=%s",
+        "Starting monitoring loop: Mode=%s | ADs=%d | Interval=%ds | Max Retries=%s | Max Duration=%s",
+        config.launch_mode,
+        len(resolved_ads),
         interval,
         str(max_retries) if max_retries else "unlimited",
         f"{max_duration}s" if max_duration else "unlimited",
@@ -209,83 +239,111 @@ def run_checker(config: Config, args: argparse.Namespace) -> int:
     while True:
         attempt += 1
         elapsed = time.time() - start_time
-        logger.info(
-            ">>> [Attempt #%d | Elapsed: %.0fs] Checking capacity for %s (%.1f OCPUs / %.1f GB) in %s...",
-            attempt,
-            elapsed,
-            config.shape,
-            config.ocpus,
-            config.memory_in_gbs,
-            resolved_ad,
-        )
 
-        # Optional advisory capacity report
-        if config.check_capacity_report_first:
-            check_compute_capacity_report(
-                clients.compute_client,
-                config.compartment_id,
-                resolved_ad,
+        # In --once mode, inspect every configured AD; in loop mode, round-robin 1 AD per interval
+        # so OCI's rolling LaunchInstance rate limit (TooManyRequests) is never triggered.
+        if args.once:
+            cycle_ads = resolved_ads
+        else:
+            cycle_ads = [resolved_ads[(attempt - 1) % len(resolved_ads)]]
+
+        for idx, target_ad in enumerate(cycle_ads):
+            if idx > 0:
+                time.sleep(5)
+
+            logger.info(
+                ">>> [Attempt #%d | Elapsed: %.0fs] Checking capacity for %s (%.1f OCPUs / %.1f GB) in %s...",
+                attempt,
+                elapsed,
                 config.shape,
                 config.ocpus,
                 config.memory_in_gbs,
+                target_ad,
             )
 
-        # Authoritative Launch Attempt
-        try:
-            logger.info("Executing authoritative launch request with existing boot volume...")
-            created_instance = launch_instance_from_boot_volume(
-                clients.compute_client,
-                config,
-                resolved_ad,
-            )
+            # Optional advisory capacity report
+            if config.check_capacity_report_first:
+                check_compute_capacity_report(
+                    clients.compute_client,
+                    config.compartment_id,
+                    target_ad,
+                    config.shape,
+                    config.ocpus,
+                    config.memory_in_gbs,
+                )
 
-            # SUCCESS!
-            logger.info("================================================================")
-            logger.info("🎉 SUCCESS! INSTANCE CREATED AUTOMATICALLY BY OCI!")
-            logger.info("Instance Display Name : %s", created_instance.display_name)
-            logger.info("Instance OCID         : %s", created_instance.id)
-            logger.info("Lifecycle State       : %s", created_instance.lifecycle_state)
-            logger.info("Shape                 : %s", created_instance.shape)
-            logger.info("Availability Domain   : %s", created_instance.availability_domain)
-            logger.info("================================================================")
+            # Authoritative Launch Attempt
+            try:
+                if config.launch_mode == "boot_volume":
+                    logger.info("Executing authoritative launch request with existing boot volume...")
+                    created_instance = launch_instance_from_boot_volume(
+                        clients.compute_client,
+                        config,
+                        target_ad,
+                    )
+                else:
+                    logger.info("Executing authoritative launch request from OS image...")
+                    created_instance = launch_instance_from_image(
+                        clients.compute_client,
+                        config,
+                        target_ad,
+                        resolved_image_id or "",
+                    )
 
-            save_state(created_instance)
-            notifier.notify_launch_success(
-                instance_name=created_instance.display_name,
-                instance_id=created_instance.id,
-                lifecycle_state=created_instance.lifecycle_state,
-                region=config.region,
-                ad=created_instance.availability_domain,
-                ocpus=config.ocpus,
-                ram_gb=config.memory_in_gbs,
-            )
-            return 0
+                # SUCCESS!
+                logger.info("================================================================")
+                logger.info("🎉 SUCCESS! INSTANCE CREATED AUTOMATICALLY BY OCI!")
+                logger.info("Instance Display Name : %s", created_instance.display_name)
+                logger.info("Instance OCID         : %s", created_instance.id)
+                logger.info("Lifecycle State       : %s", created_instance.lifecycle_state)
+                logger.info("Shape                 : %s", created_instance.shape)
+                logger.info("Availability Domain   : %s", created_instance.availability_domain)
+                logger.info("================================================================")
 
-        except oci.exceptions.ServiceError as exc:
-            category, explanation = classify_oci_error(exc)
-            logger.warning("[Attempt #%d Result] Category: %s | Reason: %s", attempt, category.value, explanation)
+                save_state(created_instance)
+                notifier.notify_launch_success(
+                    instance_name=created_instance.display_name,
+                    instance_id=created_instance.id,
+                    lifecycle_state=created_instance.lifecycle_state,
+                    region=config.region,
+                    ad=created_instance.availability_domain,
+                    ocpus=config.ocpus,
+                    ram_gb=config.memory_in_gbs,
+                )
+                return 0
 
-            if category == ErrorCategory.CAPACITY:
-                # Capacity unavailable: this is expected, retry later
-                pass
-            elif category == ErrorCategory.AUTHENTICATION:
-                logger.critical("Fatal authentication error encountered. Aborting.")
-                notifier.notify_fatal_error(category.value, explanation)
-                return 1
-            elif category == ErrorCategory.CONFIGURATION:
-                logger.critical("Fatal configuration error encountered. Aborting.")
-                notifier.notify_fatal_error(category.value, explanation)
-                return 1
-            elif category in (ErrorCategory.RATE_LIMIT, ErrorCategory.TRANSIENT):
-                logger.warning("Transient service/rate-limit error. Applying 25s backoff.")
-                time.sleep(25)
-            else:
-                logger.warning("Unhandled error category: %s. Continuing retry loop.", category.value)
+            except oci.exceptions.ServiceError as exc:
+                category, explanation = classify_oci_error(exc)
+                logger.warning(
+                    "[Attempt #%d | %s] Category: %s | Reason: %s",
+                    attempt,
+                    target_ad,
+                    category.value,
+                    explanation,
+                )
 
-        except Exception as exc:
-            logger.error("[Attempt #%d] Unexpected exception: %s", attempt, str(exc))
+                if category == ErrorCategory.CAPACITY:
+                    # Capacity unavailable in this AD: try next AD or retry next cycle
+                    continue
+                elif category == ErrorCategory.AUTHENTICATION:
+                    logger.critical("Fatal authentication error encountered. Aborting.")
+                    notifier.notify_fatal_error(category.value, explanation)
+                    return 1
+                elif category == ErrorCategory.CONFIGURATION:
+                    logger.critical("Fatal configuration error encountered. Aborting.")
+                    notifier.notify_fatal_error(category.value, explanation)
+                    return 1
+                elif category in (ErrorCategory.RATE_LIMIT, ErrorCategory.TRANSIENT):
+                    logger.warning("Transient service/rate-limit error. Applying 30s backoff.")
+                    time.sleep(30)
+                    break
+                else:
+                    logger.warning("Unhandled error category: %s. Continuing retry loop.", category.value)
 
-        # Check loop termination conditions
+            except Exception as exc:
+                logger.error("[Attempt #%d | %s] Unexpected exception: %s", attempt, target_ad, str(exc))
+
+        # Check loop termination conditions after trying all ADs
         if args.once:
             logger.info("--once requested. Exiting after single attempt.")
             return 2
@@ -320,8 +378,12 @@ def main() -> None:
         logger.critical("Configuration validation error: %s", exc)
         sys.exit(1)
 
-    exit_code = run_checker(config, args)
-    sys.exit(exit_code)
+    try:
+        exit_code = run_checker(config, args)
+        sys.exit(exit_code)
+    except KeyboardInterrupt:
+        logger.info("Stopped by user (Ctrl+C).")
+        sys.exit(0)
 
 
 if __name__ == "__main__":

@@ -132,6 +132,41 @@ class TestConfig(unittest.TestCase):
             self.assertEqual(cfg.ocpus, 2.0)
             self.assertEqual(cfg.memory_in_gbs, 12.0)
             self.assertEqual(cfg.instance_name, "kron_new")
+            self.assertEqual(cfg.launch_mode, "boot_volume")
+            cfg.validate()
+
+    @patch("src.config.Path.is_file", return_value=False)
+    @patch.dict(os.environ, {}, clear=True)
+    def test_image_mode_config_without_boot_volume(self, _mock_is_file):
+        """Config validates in image mode when OCI_BOOT_VOLUME is omitted."""
+        env = dict(self.valid_env)
+        env.pop("OCI_BOOT_VOLUME")
+        env["OCI_REGION"] = "eu-frankfurt-1"
+        env["OCI_AD"] = "ALL"
+        env["OCI_SSH_PUBLIC_KEY"] = "ssh-rsa AAAA..."
+        env["BOOT_VOLUME_SIZE_GB"] = "50"
+        with patch.dict(os.environ, env):
+            cfg = load_config()
+            self.assertEqual(cfg.launch_mode, "image")
+            self.assertEqual(cfg.target_ads, ["ALL"])
+            self.assertEqual(cfg.boot_volume_size_in_gbs, 50)
+            self.assertEqual(cfg.ssh_public_key, "ssh-rsa AAAA...")
+            cfg.validate()
+
+    def test_invalid_boot_volume_size_raises(self):
+        """Boot volume size below 47 GB raises ValueError."""
+        cfg = Config(
+            tenancy="ocid1.tenancy.oc1..12345",
+            user="ocid1.user.oc1..12345",
+            fingerprint="aa:bb:cc:dd",
+            region="eu-frankfurt-1",
+            key_content="dummy_key_content",
+            compartment_id="ocid1.compartment.oc1..12345",
+            availability_domain="ALL",
+            subnet_id="ocid1.subnet.oc1..12345",
+            boot_volume_size_in_gbs=20,
+        )
+        with self.assertRaises(ValueError):
             cfg.validate()
 
 
