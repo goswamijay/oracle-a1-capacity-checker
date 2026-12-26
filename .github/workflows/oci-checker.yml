@@ -3,8 +3,8 @@ name: Oracle Cloud A1 Flex Capacity Checker & VM Creator
 on:
   workflow_dispatch: # Allows manual trigger from GitHub UI anytime
   schedule:
-    # Run every 10 minutes (~144 billed mins/day, fits comfortably within 2,000 free private-repo mins/month)
-    - cron: '*/10 * * * *'
+    # Backup 5-minute cron (public repo has unlimited GitHub Actions minutes)
+    - cron: '*/5 * * * *'
 
 # Ensure only one instance of the checker runs at any given time
 concurrency:
@@ -87,21 +87,21 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           PYTHONPATH: "."
         run: |
-          # Check all configured ADs once per scheduled run (~15s = ~1 billed minute)
+          # Run continuous round-robin loop every 45s for ~4.5 minutes per job (just like local terminal)
           set +e
-          python src/main.py --once
+          python src/main.py --duration 270 --interval 45
           RUN_EXIT_CODE=$?
           set -e
           echo "RUN_EXIT_CODE=$RUN_EXIT_CODE" >> "$GITHUB_OUTPUT"
 
           # Exit code 0: Instance created or already exists
-          # Exit code 2: No capacity in this cycle (expected retryable outcome)
+          # Exit code 2: Duration elapsed without capacity (next run continues immediately)
           # Exit code 1: Fatal config/auth error
           if [ "$RUN_EXIT_CODE" -eq 1 ]; then
             echo "::error::Fatal configuration or authentication error encountered."
             exit 1
           elif [ "$RUN_EXIT_CODE" -eq 2 ]; then
-            echo "::notice::Checked all target AD(s). Next scheduled cron run will check again automatically."
+            echo "::notice::Checked ADs every 45s. Handing off to next continuous run."
             exit 0
           fi
 
@@ -129,5 +129,6 @@ jobs:
             gh workflow disable "oci-checker.yml" || gh workflow disable "Oracle Cloud A1 Flex Capacity Checker & VM Creator" || true
             echo "Workflow has been disabled so it stops checking."
           else
-            echo "No instance created in this cycle. Next scheduled cron run will retry automatically."
+            echo "No instance created in this cycle. Triggering next continuous run immediately..."
+            gh workflow run "oci-checker.yml" --ref main || echo "Notice: Scheduled 5-minute cron will continue next."
           fi
